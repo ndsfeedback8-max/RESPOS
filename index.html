@@ -1039,31 +1039,109 @@ renderTicket();
 
 </script>
 <script>
-/* ---- staff accounts & sign-in ---- */
+/* ---- staff accounts & sign-in ----
+   The business registers once (email, business name, password). After that, staff sign in with a PASSCODE ONLY.
+   Staff users (name + passcode + role) are created in the Back Office and sync to every till.
+   Passcodes are stored only as one-way hashes (never as plain text). */
+function sha256(str){
+ const b=unescape(encodeURIComponent(str)),l=b.length,N=(((l+8)>>6)+1)*16,w=new Array(N).fill(0);
+ for(let i=0;i<l;i++)w[i>>2]|=b.charCodeAt(i)<<(24-(i%4)*8);
+ w[l>>2]|=0x80<<(24-(l%4)*8);w[N-1]=l*8;
+ const K=[],H=[];let c=0;
+ for(let n=2;c<64;n++){let p=true;for(let i=2;i*i<=n;i++)if(n%i===0){p=false;break}
+  if(p){if(c<8)H[c]=(Math.pow(n,.5)%1*4294967296)|0;K[c++]=(Math.pow(n,1/3)%1*4294967296)|0}}
+ const rr=(x,n)=>(x>>>n)|(x<<(32-n));
+ for(let o=0;o<N;o+=16){
+  const W=w.slice(o,o+16);
+  for(let i=16;i<64;i++){const a=W[i-15],d=W[i-2];W[i]=(W[i-16]+(rr(a,7)^rr(a,18)^(a>>>3))+W[i-7]+(rr(d,17)^rr(d,19)^(d>>>10)))|0}
+  let [a,b2,c2,d2,e,f,g,h]=H;
+  for(let i=0;i<64;i++){
+   const t1=(h+(rr(e,6)^rr(e,11)^rr(e,25))+((e&f)^(~e&g))+K[i]+W[i])|0,
+         t2=((rr(a,2)^rr(a,13)^rr(a,22))+((a&b2)^(a&c2)^(b2&c2)))|0;
+   h=g;g=f;f=e;e=(d2+t1)|0;d2=c2;c2=b2;b2=a;a=(t1+t2)|0}
+  H[0]=(H[0]+a)|0;H[1]=(H[1]+b2)|0;H[2]=(H[2]+c2)|0;H[3]=(H[3]+d2)|0;H[4]=(H[4]+e)|0;H[5]=(H[5]+f)|0;H[6]=(H[6]+g)|0;H[7]=(H[7]+h)|0}
+ return H.map(v=>(v>>>0).toString(16).padStart(8,"0")).join("")}
+const CLOUD_ON=()=>!!(window.FB_CONFIG&&FB_CONFIG.apiKey);
+let ACCT=null;                                   /* the registered business account on this till: {uid,email,name} */
+const pcHash=pc=>sha256("pos:"+(ACCT?ACCT.uid:"local")+":"+pc);
+const mkPc=pc=>ACCT?{ph:pcHash(pc)}:{pass:pc};   /* till without a cloud account keeps the old local format */
+const pcOk=(s,p)=>s.ph?s.ph===pcHash(p):s.pass===p;
+const PCRE=/^[0-9]{4,8}$/;
 DB.staff=(DB.staff&&DB.staff.length)?DB.staff:[{id:1,name:"Manager",pass:"1234",role:"manager"}];
 let SESSION=null;
 try{SESSION=JSON.parse(sessionStorage.getItem("pos-session")||"null")}catch(e){}
-if(SESSION&&!DB.staff.some(s=>s.id===SESSION.id))SESSION=null;
 const mgrCount=()=>DB.staff.filter(x=>x.role==="manager").length;
+const saveSess=()=>sessionStorage.setItem("pos-session",JSON.stringify(SESSION));
+const lockInfo=()=>{try{return JSON.parse(localStorage.getItem("pos-lock")||"{}")}catch(e){return{}}};
+const lockSet=o=>{try{localStorage.setItem("pos-lock",JSON.stringify(o))}catch(e){}};
+const bizName=()=>(ACCT&&ACCT.name)||(DB.rc&&DB.rc.name)||"Register POS";
+function loginShell(){let d=$$("login");if(!d){d=document.createElement("dialog");d.id="login";document.body.appendChild(d);d.addEventListener("cancel",e=>e.preventDefault())}return d}
 
 function loginDlg(err){
- let d=$$("login");if(!d){d=document.createElement("dialog");d.id="login";document.body.appendChild(d);d.addEventListener("cancel",e=>e.preventDefault())}
- d.innerHTML=`<div class="loginbox"><h2>Staff sign-in</h2><p class="chg">Enter your name and passcode to open the register.</p><form class="fm" id="lf">${inp("n","Name")}${inp("p","Passcode","password")}<div class="err">${err?E(err):""}</div><button>Sign in</button></form></div>`;
+ const d=loginShell();
+ d.innerHTML=`<div class="loginbox"><h2>${E(bizName())}</h2><p class="chg">Enter your passcode to open the register.</p><form class="fm" id="lf">${inp("p","Passcode","password",'inputmode="numeric" autocomplete="off" autofocus')}<div class="err">${err?E(err):""}</div><button>Sign in</button></form>${CLOUD_ON()&&ACCT?'<button type="button" class="mini" id="own" style="margin-top:12px">Forgot passcode? Owner sign-in</button>':""}</div>`;
  if(!d.open)d.showModal();
- $$("lf").onsubmit=e=>{e.preventDefault();const f=e.target,n=f.n.value.trim().toLowerCase(),p=f.p.value;
-  const s=DB.staff.find(x=>x.name.toLowerCase()===n&&x.pass===p);
-  if(!s){loginDlg("Name or passcode is incorrect.");return}
-  SESSION={id:s.id,name:s.name,role:s.role};sessionStorage.setItem("pos-session",JSON.stringify(SESSION));
-  d.close();applySession()};
-}
+ $$("lf").onsubmit=e=>{e.preventDefault();const p=e.target.p.value.trim(),L=lockInfo();
+  if(L.until>Date.now()){loginDlg("Too many attempts. Try again in "+Math.ceil((L.until-Date.now())/1000)+" s.");return}
+  const s=DB.staff.find(x=>pcOk(x,p));
+  if(!s){const n=(L.n||0)+1;lockSet(n>=5?{n:0,until:Date.now()+30000}:{n});loginDlg(n>=5?"Too many attempts. Wait 30 seconds.":"Passcode is incorrect.");return}
+  lockSet({});SESSION={id:s.id,name:s.name,role:s.role};saveSess();d.close();applySession()};
+ const o=$$("own");if(o)o.onclick=()=>ownerDlg()}
+
+/* owner sign-in: the account password opens the register as manager (for a forgotten passcode) */
+function ownerDlg(err){
+ const d=loginShell();
+ d.innerHTML=`<div class="loginbox"><h2>Owner sign-in</h2><p class="chg">Enter the password for ${E(ACCT.email)} to open the register as manager. You can then reset passcodes in the Back Office.</p><form class="fm" id="of">${inp("p","Account password","password",'autocomplete="current-password"')}<div class="err">${err?E(err):""}</div><button>Sign in as owner</button></form><button type="button" class="mini" id="ob" style="margin-top:12px">Back</button></div>`;
+ if(!d.open)d.showModal();
+ $$("ob").onclick=()=>loginDlg();
+ $$("of").onsubmit=e=>{e.preventDefault();const f=e.target;f.querySelector("button").disabled=true;
+  (window.POS_CLOUD?POS_CLOUD.verify(f.p.value):Promise.reject({message:"Cloud is not available."}))
+   .then(()=>{SESSION={id:0,name:"Owner",role:"manager",owner:true};saveSess();d.close();applySession()},x=>ownerDlg((x&&x.message)||"Password is incorrect."))}}
+
+/* first manager: shown right after registering (or whenever the business has no users yet) */
+function setupDlg(err){
+ const d=loginShell();
+ d.innerHTML=`<div class="loginbox"><h2>Welcome, ${E(bizName())}</h2><p class="chg">Create the first manager for this till. Add more users (name and passcode) later in the Back Office.</p><form class="fm" id="sf">${inp("n","Your name","text",'value="Owner" autocomplete="off"')}${inp("p","Passcode (4 to 8 digits)","password",'inputmode="numeric" autocomplete="off"')}${inp("q","Repeat passcode","password",'inputmode="numeric" autocomplete="off"')}<div class="err">${err?E(err):""}</div><button>Create manager</button></form></div>`;
+ if(!d.open)d.showModal();
+ $$("sf").onsubmit=e=>{e.preventDefault();const f=e.target,n=f.n.value.trim(),p=f.p.value.trim();
+  if(!n)return setupDlg("Enter your name.");
+  if(!PCRE.test(p))return setupDlg("Passcode must be 4 to 8 digits.");
+  if(p!==f.q.value.trim())return setupDlg("The two passcodes do not match.");
+  const s=Object.assign({id:Date.now(),name:n,role:"manager"},mkPc(p));
+  DB.staff=[s];persist();SESSION={id:s.id,name:s.name,role:s.role};saveSess();d.close();applySession()}}
+
 function applySession(){
  $("#who").textContent=SESSION.name+" · "+(SESSION.role==="manager"?"Manager":"Cashier")+" · Sign out";
  $("#nMng").classList.toggle("hide",SESSION.role!=="manager");
  if(SESSION.role!=="manager"&&view==="manage")view="menu";
  renderMain();renderTicket();
 }
+function posStart(){
+ if(SESSION&&!SESSION.owner&&!DB.staff.some(s=>s.id===SESSION.id))SESSION=null;
+ if(!DB.staff.length&&CLOUD_ON()){setupDlg();return}
+ if(SESSION)applySession();else loginDlg()}
+
+/* hooks called by cloud.js */
+window.posAuth=a=>{                              /* the account is known; runs before cloud data is pulled */
+ ACCT={uid:a.uid,email:a.email,name:a.name||""};
+ let last=null;try{last=localStorage.getItem("pos-acct")}catch(e){}
+ if(last&&last!==a.uid){DB.staff=[];SESSION=null;sessionStorage.removeItem("pos-session")}      /* till moved to another business */
+ try{localStorage.setItem("pos-acct",a.uid);localStorage.setItem("pos-acct-info",JSON.stringify(ACCT))}catch(e){}
+ const s0=DB.staff[0];
+ if(DB.staff.length===1&&s0.pass==="1234"&&s0.name==="Manager"&&!s0.ph)DB.staff=[];            /* never keep the old default 1234 manager on a cloud account */
+ DB.staff.forEach(s=>{if(s.pass){s.ph=pcHash(s.pass);delete s.pass}});                          /* old plain passcodes become hashes */
+ if(a.isNew&&a.name)DB.rc.name=a.name;                                                          /* business name becomes the shop name */
+ persist()};
+window.posGate=()=>posStart();                    /* cloud data is in: show setup or passcode sign-in */
+window.posSignedOut=()=>{ACCT=null;SESSION=null;sessionStorage.removeItem("pos-session")};
+window.posStaffChanged=()=>{                      /* users were changed in the Back Office or on another till */
+ if(!SESSION||SESSION.owner)return;
+ const s=DB.staff.find(x=>x.id===SESSION.id);
+ if(!s){sessionStorage.removeItem("pos-session");location.reload();return}
+ if(s.role!==SESSION.role||s.name!==SESSION.name){SESSION.role=s.role;SESSION.name=s.name;saveSess();applySession()}};
+
 if(!CM){
- if(SESSION)applySession();else loginDlg();
+ document.addEventListener("DOMContentLoaded",()=>{if(!CLOUD_ON())posStart()});   /* with cloud, cloud.js starts it after the registration / sign-in page */
  $("#who").onclick=()=>{if(confirm("Sign out of the register?")){sessionStorage.removeItem("pos-session");location.reload()}};
  const _nMngClick=$("#nMng").onclick;
  $("#nMng").onclick=()=>{if(!SESSION||SESSION.role!=="manager"){toast("Manager sign-in required for Manage.");return}_nMngClick()};
@@ -1073,13 +1151,13 @@ if(!CM){
 /* ---- Settings: cashiers & managers (Manage only, so cashiers never reach this) ---- */
 TABS.push(["stf","Settings"]);
 PN.stf=()=>`<div class="card2"><b>Signed in as</b><p class="chg">${E(SESSION.name)} · ${SESSION.role==="manager"?"Manager":"Cashier"}</p></div>
-<form class="fm" data-x="staff">${inp("n","Name")}${inp("p","Passcode","password")}${sel("r","Role",'<option value="cashier">Cashier — Menu and Orders only</option><option value="manager">Manager — full access</option>')}<button>Add staff</button></form>
+<form class="fm" data-x="staff">${inp("n","Name")}${inp("p","Passcode (4 to 8 digits)","password",'inputmode="numeric" pattern="[0-9]{4,8}" title="4 to 8 digits"')}${sel("r","Role",'<option value="cashier">Cashier — Menu and Orders only</option><option value="manager">Manager — full access</option>')}<button>Add staff</button></form>
 <table><tr><th>Name<th>Role<th></tr>${J(DB.staff.map(s=>`<tr><td>${E(s.name)}</td><td>${s.role==="manager"?"Manager":"Cashier"}</td><td class="r"><button class="mini" data-do="se" data-n="${s.id}">Edit</button><button class="mini dg" data-do="sd" data-n="${s.id}">Delete</button></td></tr>`))}</table>`;
 function staffDlg(id){const s=DB.staff.find(x=>x.id===id);
- pk(`<h2>Edit staff</h2><form class="fm" data-x="sedit" data-n="${id}">${inp("n","Name","text",`value="${E(s.name)}"`)}${inp("p","New passcode (leave blank to keep current)","password")}${sel("r","Role",`<option value="cashier"${s.role==="cashier"?" selected":""}>Cashier — Menu and Orders only</option><option value="manager"${s.role==="manager"?" selected":""}>Manager — full access</option>`)}<button>Save changes</button></form>`)}
+ pk(`<h2>Edit staff</h2><form class="fm" data-x="sedit" data-n="${id}">${inp("n","Name","text",`value="${E(s.name)}"`)}<label>New passcode (leave blank to keep current)<input name="p" type="password" inputmode="numeric" pattern="[0-9]{4,8}" title="4 to 8 digits"></label>${sel("r","Role",`<option value="cashier"${s.role==="cashier"?" selected":""}>Cashier — Menu and Orders only</option><option value="manager"${s.role==="manager"?" selected":""}>Manager — full access</option>`)}<button>Save changes</button></form>`)}
 
 /* ---- void a completed order (manager credentials required every time) ---- */
-function openVoidDlg(no){pk(`<h2>Void order #${no}</h2><p class="chg">Only a manager can void a completed order. This restocks the items and reverses any loyalty points.</p><form class="fm" data-x="vconf" data-n="${no}">${inp("mn","Manager name")}${inp("mp","Manager passcode","password")}<button>Confirm void</button></form>`)}
+function openVoidDlg(no){pk(`<h2>Void order #${no}</h2><p class="chg">Only a manager can void a completed order. This restocks the items and reverses any loyalty points.</p><form class="fm" data-x="vconf" data-n="${no}">${inp("mp","Manager passcode","password",'inputmode="numeric" autocomplete="off"')}<button>Confirm void</button></form>`)}
 function doVoid(no,by){const o=orders.find(x=>x.no===no);if(!o||o.voided)return;
  (o.lines||[]).forEach(l=>{const x=ITEMS.find(it=>it.n===l.n);if(!x)return;if(x.rec.length)x.rec.forEach(r=>{DB.raws[r.r].st[DB.site]=(DB.raws[r.r].st[DB.site]||0)+r.q*l.q});else x.st[DB.site]=(x.st[DB.site]||0)+l.q});
  if(o.cust){const c=DB.custs.find(x=>x.ph===o.cust.ph);if(c)c.pts+=(o.pu||0)-(o.pe||0)}
@@ -1099,13 +1177,19 @@ document.addEventListener("submit",e=>{const f=e.target,k=f.dataset.x;if(!k)retu
  if(!["staff","sedit","vconf"].includes(k))return;
  e.preventDefault();e.stopPropagation();
  const d=Object.fromEntries(new FormData(f)),n=+f.dataset.n;
- if(k==="staff"){if(!d.n.trim()||!d.p){bad(f,"p","Enter a name and a passcode.");return}
-  DB.staff.push({id:Date.now(),name:d.n.trim(),pass:d.p,role:d.r});fin("Staff added.")}
+ if(k==="staff"){const pc=(d.p||"").trim();if(!d.n.trim()){bad(f,"n","Enter a name.");return}
+  if(!PCRE.test(pc)){bad(f,"p","Passcode must be 4 to 8 digits.");return}
+  if(DB.staff.some(x=>pcOk(x,pc))){bad(f,"p","That passcode is already used by another user.");return}
+  DB.staff.push(Object.assign({id:Date.now(),name:d.n.trim(),role:d.r},mkPc(pc)));fin("Staff added.")}
  else if(k==="sedit"){const s=DB.staff.find(x=>x.id===n);
   if(s.role==="manager"&&d.r!=="manager"&&mgrCount()<=1){bad(f,"r","At least one manager is required.");return}
-  s.name=d.n.trim();if(d.p)s.pass=d.p;s.role=d.r;fin("Staff updated.")}
- else if(k==="vconf"){const s=DB.staff.find(x=>x.role==="manager"&&x.name.toLowerCase()===d.mn.trim().toLowerCase()&&x.pass===d.mp);
-  if(!s){bad(f,"mp","Incorrect manager name or passcode.");return}
+  const pc=(d.p||"").trim();
+  if(pc){if(!PCRE.test(pc)){bad(f,"p","Passcode must be 4 to 8 digits.");return}
+   if(DB.staff.some(x=>x!==s&&pcOk(x,pc))){bad(f,"p","That passcode is already used by another user.");return}
+   delete s.pass;delete s.ph;Object.assign(s,mkPc(pc))}
+  s.name=d.n.trim();s.role=d.r;fin("Staff updated.")}
+ else if(k==="vconf"){const s=DB.staff.find(x=>x.role==="manager"&&pcOk(x,(d.mp||"").trim()));
+  if(!s){bad(f,"mp","Incorrect manager passcode.");return}
   doVoid(n,s.name);closePk();renderMain()}},true);
 
 /* ---- orders list: void button / voided tag ---- */

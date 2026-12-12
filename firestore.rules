@@ -1,0 +1,28 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function validDoc() {
+      return request.resource.data.j is string
+          && request.resource.data.j.size() < 700000;
+    }
+
+    // Sales: tills create them, the back office reads them. Nobody can delete a sale.
+    match /cloud/{uid}/orders/{id} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid) && validDoc();
+      allow delete: if false;
+    }
+
+    // Products, categories, shop settings, tables, customers, stock, staff list, etc.
+    // Both the tills and the back office can read and write these.
+    match /cloud/{uid}/db/{name} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid) && validDoc();
+      allow delete: if owner(uid);
+    }
+  }
+}
