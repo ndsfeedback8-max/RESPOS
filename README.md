@@ -15,8 +15,14 @@ Passcodes are stored only as salted SHA-256 hashes. After 5 wrong attempts the t
 - `index.html` – the POS app
 - `cloud.js` – registration / sign-in page + Firebase sync
 - `cloud-config.js` – Firebase web config + Back Office URL
-- `firestore.rules` – Firestore rules (unchanged; shared with the Back Office, deploy once)
+- `firestore.rules` – Firestore security rules (shared with the Back Office; publish once in the Firebase console)
 
 ## Setup
 - Firebase console > Authentication > Sign-in method: enable **Email/Password**.
 - Host as static files (Vercel / Netlify / GitHub Pages). No build step.
+
+## Firebase setup (once)
+1. **Authentication** > Get started > Sign-in method > **Email/Password** > Enable (leave "Email link" off) > Save.
+2. **Firestore Database** > Create database (production mode) > **Rules** tab > paste `firestore.rules` > Publish.
+3. Authentication > Settings > Authorized domains: add your POS and Back Office domains (e.g. `*.vercel.app` hosts).
+Keep "Enable create (sign-up)" ON (Authentication > Settings > User actions) because the POS Register page uses it.
